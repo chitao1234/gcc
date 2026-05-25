@@ -52113,11 +52113,6 @@ ac_compiler_gnu=$ac_cv_cxx_compiler_gnu
       ;;
     win32)
       CXXFLAGS="$CXXFLAGS -D_WIN32_THREADS"
-      # The support of condition variables is disabled by default in
-      # the Win32 gthreads library, so enable it on explicit request.
-      if test x$enable_libstdcxx_threads = xyes; then
-        CXXFLAGS="$CXXFLAGS -D_WIN32_WINNT=0x0600"
-      fi
       ;;
   esac
 
@@ -52235,10 +52230,6 @@ fi
 
     fi
 
-    # See above for the rationale.
-    if test $target_thread_file = win32; then
-      CPPFLAGS="$CPPFLAGS -D_WIN32_WINNT=0x0600"
-    fi
   fi
 
   ac_fn_cxx_check_header_mongrel "$LINENO" "semaphore.h" "ac_cv_header_semaphore_h" "$ac_includes_default"
@@ -58718,4 +58709,3 @@ if test -n "$ac_unrecognized_opts" && test "$enable_option_checking" != no; then
   { $as_echo "$as_me:${as_lineno-$LINENO}: WARNING: unrecognized options: $ac_unrecognized_opts" >&5
 $as_echo "$as_me: WARNING: unrecognized options: $ac_unrecognized_opts" >&2;}
 fi
-

@@ -24,25 +24,27 @@ see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
 <http://www.gnu.org/licenses/>.  */
 
 /* This module is separate from the rest of the implementation because it
-   references symbols in system libraries that are only available on Vista
-   and Server 2008 or later versions.  */
+   contains the out-of-line Win32 condition variable support.  */
 
-/* Get the out-of-line version of the inline routines.  */
-
-#if _WIN32_WINNT < 0x0600
-#undef _WIN32_WINNT
-#define _WIN32_WINNT 0x0600
-#endif
-
-#define __GTHREAD_WIN32_COND_INLINE
-
-#define __gthread_cond_init_function __gthr_win32_cond_init_function
-#define __gthread_cond_broadcast __gthr_win32_cond_broadcast
-#define __gthread_cond_signal __gthr_win32_cond_signal
-#define __gthread_cond_wait __gthr_win32_cond_wait
-#define __gthread_cond_timedwait __gthr_win32_cond_timedwait
+#include <errno.h>
 
 #include "gthr-win32.h"
+
+struct __gthr_win32_waiter
+{
+  struct __gthr_win32_waiter *prev;
+  struct __gthr_win32_waiter *next;
+  HANDLE event;
+  int signaled;
+};
+
+struct __gthr_win32_cond_impl
+{
+  CRITICAL_SECTION lock;
+  struct __gthr_win32_waiter *head;
+  struct __gthr_win32_waiter *tail;
+  unsigned int waiter_count;
+};
 
 /* The number of 100-nanoseconds between 1/1/1601 and 1/1/1970. */
 #define FILETIME_1970 116444736000000000ULL
@@ -56,9 +58,7 @@ see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
 /* The ceiling division of X by Y.  */
 #define CEIL_DIV(X, Y) (((X) + (Y) - 1) / (Y))
 
-/* Convert absolute thread time to relative time in millisecond.  */
-
-DWORD
+static DWORD
 __gthr_win32_abs_to_rel_time (const __gthread_time_t *abs_time)
 {
   union {
@@ -81,9 +81,222 @@ __gthr_win32_abs_to_rel_time (const __gthread_time_t *abs_time)
   return (DWORD) CEIL_DIV (abs_time_nsec100 - now.nsec100, NSEC100_PER_MSEC);
 }
 
-/* Check the sizes of the local version of the Win32 types.  */
+static struct __gthr_win32_cond_impl *
+__gthr_win32_cond_impl_create (void)
+{
+  struct __gthr_win32_cond_impl *__impl
+    = (struct __gthr_win32_cond_impl *) malloc (sizeof (*__impl));
 
-#define CHECK_SIZE_OF(TYPE) \
-  typedef int assertion[sizeof(__gthr_win32_##TYPE) == sizeof(TYPE) ? 1 : -1];
+  if (!__impl)
+    return NULL;
 
-CHECK_SIZE_OF (CONDITION_VARIABLE)
+  InitializeCriticalSection (&__impl->lock);
+  __impl->head = NULL;
+  __impl->tail = NULL;
+  __impl->waiter_count = 0;
+  return __impl;
+}
+
+static void
+__gthr_win32_cond_impl_delete (struct __gthr_win32_cond_impl *__impl)
+{
+  DeleteCriticalSection (&__impl->lock);
+  free (__impl);
+}
+
+static struct __gthr_win32_cond_impl *
+__gthr_win32_cond_impl_get (__gthread_cond_t *__cond, int __create)
+{
+  struct __gthr_win32_cond_impl *__impl
+    = (struct __gthr_win32_cond_impl *)
+      __atomic_load_n (&__cond->Ptr, __ATOMIC_ACQUIRE);
+
+  if (__impl || !__create)
+    return __impl;
+
+  __impl = __gthr_win32_cond_impl_create ();
+  if (!__impl)
+    return NULL;
+
+  void *__expected = NULL;
+  if (!__atomic_compare_exchange_n (&__cond->Ptr, &__expected, __impl, 0,
+				    __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+    {
+      __gthr_win32_cond_impl_delete (__impl);
+      __impl = (struct __gthr_win32_cond_impl *) __expected;
+    }
+
+  return __impl;
+}
+
+static void
+__gthr_win32_cond_unlink_waiter (struct __gthr_win32_cond_impl *__impl,
+				 struct __gthr_win32_waiter *__waiter)
+{
+  if (__waiter->prev)
+    __waiter->prev->next = __waiter->next;
+  else
+    __impl->head = __waiter->next;
+
+  if (__waiter->next)
+    __waiter->next->prev = __waiter->prev;
+  else
+    __impl->tail = __waiter->prev;
+
+  __waiter->prev = NULL;
+  __waiter->next = NULL;
+}
+
+static int
+__gthr_win32_cond_wait_common (__gthread_cond_t *__cond,
+			       __gthread_mutex_t *__mutex,
+			       DWORD __timeout)
+{
+  struct __gthr_win32_cond_impl *__impl
+    = __gthr_win32_cond_impl_get (__cond, 1);
+  struct __gthr_win32_waiter __waiter;
+  DWORD __wait_status;
+  int __status = 0;
+
+  if (!__impl)
+    return ERROR_NOT_ENOUGH_MEMORY;
+
+  __waiter.prev = NULL;
+  __waiter.next = NULL;
+  __waiter.signaled = 0;
+  __waiter.event = CreateEvent (NULL, FALSE, FALSE, NULL);
+  if (!__waiter.event)
+    return (int) GetLastError ();
+
+  EnterCriticalSection (&__impl->lock);
+  __waiter.prev = __impl->tail;
+  if (__impl->tail)
+    __impl->tail->next = &__waiter;
+  else
+    __impl->head = &__waiter;
+  __impl->tail = &__waiter;
+  ++__impl->waiter_count;
+  LeaveCriticalSection (&__impl->lock);
+
+  LeaveCriticalSection ((LPCRITICAL_SECTION) __mutex);
+  __wait_status = WaitForSingleObject (__waiter.event, __timeout);
+
+  EnterCriticalSection (&__impl->lock);
+  if (!__waiter.signaled)
+    {
+      if (__waiter.prev || __waiter.next || __impl->head == &__waiter)
+	__gthr_win32_cond_unlink_waiter (__impl, &__waiter);
+
+      if (__wait_status == WAIT_TIMEOUT)
+	__status = ERROR_TIMEOUT;
+      else if (__wait_status != WAIT_OBJECT_0)
+	__status = (__wait_status == WAIT_FAILED
+		    ? (int) GetLastError ()
+		    : (int) __wait_status);
+    }
+  --__impl->waiter_count;
+  LeaveCriticalSection (&__impl->lock);
+
+  EnterCriticalSection ((LPCRITICAL_SECTION) __mutex);
+  CloseHandle (__waiter.event);
+  return __status;
+}
+
+void
+__gthr_win32_cond_init_function (__gthread_cond_t *__cond)
+{
+  if (!__gthr_win32_cond_impl_get (__cond, 1))
+    abort ();
+}
+
+int
+__gthr_win32_cond_destroy (__gthread_cond_t *__cond)
+{
+  struct __gthr_win32_cond_impl *__impl
+    = (struct __gthr_win32_cond_impl *)
+      __atomic_load_n (&__cond->Ptr, __ATOMIC_ACQUIRE);
+
+  if (!__impl)
+    return 0;
+
+  EnterCriticalSection (&__impl->lock);
+  if (__impl->waiter_count != 0 || __impl->head != NULL)
+    {
+      LeaveCriticalSection (&__impl->lock);
+      return EBUSY;
+    }
+  LeaveCriticalSection (&__impl->lock);
+
+  void *__expected = __impl;
+  if (!__atomic_compare_exchange_n (&__cond->Ptr, &__expected, NULL, 0,
+				    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    return EBUSY;
+
+  __gthr_win32_cond_impl_delete (__impl);
+  return 0;
+}
+
+int
+__gthr_win32_cond_signal (__gthread_cond_t *__cond)
+{
+  struct __gthr_win32_cond_impl *__impl
+    = __gthr_win32_cond_impl_get (__cond, 0);
+  struct __gthr_win32_waiter *__waiter;
+  int __status = 0;
+
+  if (!__impl)
+    return 0;
+
+  EnterCriticalSection (&__impl->lock);
+  __waiter = __impl->head;
+  if (__waiter)
+    {
+      __gthr_win32_cond_unlink_waiter (__impl, __waiter);
+      __waiter->signaled = 1;
+      if (!SetEvent (__waiter->event))
+	__status = (int) GetLastError ();
+    }
+  LeaveCriticalSection (&__impl->lock);
+
+  return __status;
+}
+
+int
+__gthr_win32_cond_broadcast (__gthread_cond_t *__cond)
+{
+  struct __gthr_win32_cond_impl *__impl
+    = __gthr_win32_cond_impl_get (__cond, 0);
+  struct __gthr_win32_waiter *__waiter;
+  int __status = 0;
+
+  if (!__impl)
+    return 0;
+
+  EnterCriticalSection (&__impl->lock);
+  while ((__waiter = __impl->head) != NULL)
+    {
+      __gthr_win32_cond_unlink_waiter (__impl, __waiter);
+      __waiter->signaled = 1;
+      if (!SetEvent (__waiter->event) && __status == 0)
+	__status = (int) GetLastError ();
+    }
+  LeaveCriticalSection (&__impl->lock);
+
+  return __status;
+}
+
+int
+__gthr_win32_cond_wait (__gthread_cond_t *__cond, __gthread_mutex_t *__mutex)
+{
+  return __gthr_win32_cond_wait_common (__cond, __mutex, INFINITE);
+}
+
+int
+__gthr_win32_cond_timedwait (__gthread_cond_t *__cond,
+			     __gthread_mutex_t *__mutex,
+			     const __gthread_time_t *__abs_time)
+{
+  return __gthr_win32_cond_wait_common (__cond, __mutex,
+					__gthr_win32_abs_to_rel_time
+					  (__abs_time));
+}

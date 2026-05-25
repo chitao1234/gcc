@@ -53,3 +53,71 @@ see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
 CHECK_SIZE_OF (DWORD)
 CHECK_SIZE_OF (HANDLE)
 CHECK_SIZE_OF (CRITICAL_SECTION)
+
+typedef DWORD (WINAPI * __gthr_win32_get_thread_id_fn) (HANDLE);
+typedef LONG (WINAPI * __gthr_win32_nt_query_information_thread_fn)
+  (HANDLE, LONG, PVOID, ULONG, PULONG);
+
+typedef struct
+{
+  LONG ExitStatus;
+  PVOID TebBaseAddress;
+  struct
+  {
+    HANDLE UniqueProcess;
+    HANDLE UniqueThread;
+  } ClientId;
+  ULONG_PTR AffinityMask;
+  LONG Priority;
+  LONG BasePriority;
+} __gthr_win32_THREAD_BASIC_INFORMATION;
+
+#define __GTHR_WIN32_THREAD_BASIC_INFORMATION 0
+
+static __gthread_once_t __gthr_win32_thread_id_once = __GTHREAD_ONCE_INIT;
+static __gthr_win32_get_thread_id_fn __gthr_win32_get_thread_id_f;
+static __gthr_win32_nt_query_information_thread_fn
+  __gthr_win32_nt_query_information_thread_f;
+
+static void
+__gthr_win32_thread_id_init (void)
+{
+  HMODULE __kernel32 = GetModuleHandleA ("kernel32.dll");
+  HMODULE __ntdll = GetModuleHandleA ("ntdll.dll");
+
+  /* GetThreadId is only available on Vista and later.  Fall back to
+     NtQueryInformationThread (ThreadBasicInformation) on XP.  */
+  if (__kernel32)
+    __gthr_win32_get_thread_id_f =
+      (__gthr_win32_get_thread_id_fn)
+      GetProcAddress (__kernel32, "GetThreadId");
+  if (__ntdll)
+    __gthr_win32_nt_query_information_thread_f =
+      (__gthr_win32_nt_query_information_thread_fn)
+      GetProcAddress (__ntdll, "NtQueryInformationThread");
+}
+
+__gthr_win32_DWORD
+__gthr_win32_get_thread_id (__gthread_t __thr)
+{
+  if (!__thr)
+    return 0;
+
+  __gthread_once (&__gthr_win32_thread_id_once, __gthr_win32_thread_id_init);
+
+  if (__gthr_win32_get_thread_id_f)
+    return __gthr_win32_get_thread_id_f ((HANDLE) __thr);
+
+  if (__gthr_win32_nt_query_information_thread_f)
+    {
+      __gthr_win32_THREAD_BASIC_INFORMATION __info;
+      LONG __status
+	= __gthr_win32_nt_query_information_thread_f
+	    ((HANDLE) __thr, __GTHR_WIN32_THREAD_BASIC_INFORMATION,
+	     &__info, sizeof (__info), NULL);
+      if (__status >= 0)
+	return (__gthr_win32_DWORD) (ULONG_PTR) __info.ClientId.UniqueThread;
+    }
+
+  return 0;
+}

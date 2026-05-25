@@ -4379,11 +4379,6 @@ AC_DEFUN([GLIBCXX_CHECK_GTHREADS], [
       ;;
     win32)
       CXXFLAGS="$CXXFLAGS -D_WIN32_THREADS"
-      # The support of condition variables is disabled by default in
-      # the Win32 gthreads library, so enable it on explicit request.
-      if test x$enable_libstdcxx_threads = xyes; then
-        CXXFLAGS="$CXXFLAGS -D_WIN32_WINNT=0x0600"
-      fi
       ;;
   esac
 
@@ -4445,10 +4440,6 @@ AC_DEFUN([GLIBCXX_CHECK_GTHREADS], [
              [#include "gthr.h"])
     fi
 
-    # See above for the rationale.
-    if test $target_thread_file = win32; then
-      CPPFLAGS="$CPPFLAGS -D_WIN32_WINNT=0x0600"
-    fi
   fi
 
   AC_CHECK_HEADER(semaphore.h, [

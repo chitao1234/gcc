@@ -54,18 +54,15 @@ see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
       This may cause incorrect error return due to truncation values on
       hw where sizeof (DWORD) > sizeof (int).
 
-   3. POSIX-like condition variables are supported, but only on Vista and
-      Server 2008 or later versions.
+   3. POSIX-like condition variables are emulated with XP-safe Win32
+      primitives.
 
    4. Timed lock primitives are not supported.  */
 
 #define __GTHREADS 1
 
-/* Condition variables are supported on Vista and Server 2008 or later.  */
-#if _WIN32_WINNT >= 0x0600
 #define __GTHREAD_HAS_COND 1
 #define __GTHREADS_CXX0X 1
-#endif
 
 #if _GTHREAD_USE_MUTEX_TIMEDLOCK
 #error Timed lock primitives are not supported on Windows targets
@@ -393,6 +390,7 @@ typedef struct timespec __gthread_time_t;
 #define __GTHREAD_MUTEX_INIT_FUNCTION __gthread_mutex_init_function
 #define __GTHREAD_RECURSIVE_MUTEX_INIT_FUNCTION \
   __gthread_recursive_mutex_init_function
+#define __GTHREAD_COND_INIT {0}
 #define __GTHREAD_COND_INIT_FUNCTION __gthread_cond_init_function
 #define __GTHREAD_TIME_INIT {0, 0}
 
@@ -429,6 +427,7 @@ extern __gthread_t __gthr_win32_self (void);
 extern int __gthr_win32_once (__gthread_once_t *, void (*) (void));
 extern int __gthr_win32_detach (__gthread_t);
 extern int __gthr_win32_equal (__gthread_t, __gthread_t);
+extern __gthr_win32_DWORD __gthr_win32_get_thread_id (__gthread_t);
 extern int __gthr_win32_yield (void);
 extern int __gthr_win32_key_create (__gthread_key_t *, void (*) (void*));
 extern int __gthr_win32_key_delete (__gthread_key_t);
@@ -442,6 +441,7 @@ extern int __gthr_win32_mutex_unlock (__gthread_mutex_t *);
 extern int __gthr_win32_recursive_mutex_trylock (__gthread_recursive_mutex_t *);
 #if __GTHREAD_HAS_COND
 extern void __gthr_win32_cond_init_function (__gthread_cond_t *);
+extern int __gthr_win32_cond_destroy (__gthread_cond_t *);
 extern int __gthr_win32_cond_broadcast (__gthread_cond_t *);
 extern int __gthr_win32_cond_signal (__gthread_cond_t *);
 extern int __gthr_win32_cond_wait (__gthread_cond_t *, __gthread_mutex_t *);
@@ -636,7 +636,8 @@ __gthread_detach (__gthread_t __thr)
 __GTHREAD_WIN32_INLINE int
 __gthread_equal (__gthread_t __t1, __gthread_t __t2)
 {
-  return GetThreadId ((HANDLE) __t1) == GetThreadId ((HANDLE) __t2);
+  return __gthr_win32_get_thread_id (__t1)
+	 == __gthr_win32_get_thread_id (__t2);
 }
 
 __GTHREAD_WIN32_INLINE int
@@ -791,48 +792,33 @@ __gthread_recursive_mutex_trylock (__gthread_recursive_mutex_t *__mutex)
 __GTHREAD_WIN32_COND_INLINE void
 __gthread_cond_init_function (__gthread_cond_t *__cond)
 {
-  InitializeConditionVariable ((PCONDITION_VARIABLE) __cond);
+  __gthr_win32_cond_init_function (__cond);
 }
 
 __GTHREAD_WIN32_COND_INLINE int
 __gthread_cond_broadcast (__gthread_cond_t *__cond)
 {
-  WakeAllConditionVariable ((PCONDITION_VARIABLE) __cond);
-  return 0;
+  return __gthr_win32_cond_broadcast (__cond);
 }
 
 __GTHREAD_WIN32_COND_INLINE int
 __gthread_cond_signal (__gthread_cond_t *__cond)
 {
-  WakeConditionVariable ((PCONDITION_VARIABLE) __cond);
-  return 0;
+  return __gthr_win32_cond_signal (__cond);
 }
 
 __GTHREAD_WIN32_COND_INLINE int
 __gthread_cond_wait (__gthread_cond_t *__cond, __gthread_mutex_t *__mutex)
 {
-  if (SleepConditionVariableCS ((PCONDITION_VARIABLE) __cond,
-				(PCRITICAL_SECTION) __mutex,
-				INFINITE))
-    return 0;
-  else
-    return (int) GetLastError ();
+  return __gthr_win32_cond_wait (__cond, __mutex);
 }
-
-extern DWORD __gthr_win32_abs_to_rel_time (const __gthread_time_t *);
 
 __GTHREAD_WIN32_COND_INLINE int
 __gthread_cond_timedwait (__gthread_cond_t *__cond,
 			  __gthread_mutex_t *__mutex,
 			  const __gthread_time_t *__abs_time)
 {
-  DWORD __rel_time = __gthr_win32_abs_to_rel_time (__abs_time);
-  if (SleepConditionVariableCS ((PCONDITION_VARIABLE) __cond,
-				(PCRITICAL_SECTION) __mutex,
-				__rel_time))
-    return 0;
-  else
-    return (int) GetLastError ();
+  return __gthr_win32_cond_timedwait (__cond, __mutex, __abs_time);
 }
 
 #endif /* __GTHREAD_HAS_COND */
@@ -866,9 +852,9 @@ __gthread_recursive_mutex_unlock (__gthread_recursive_mutex_t *__mutex)
 #if __GTHREAD_HAS_COND
 
 __GTHREAD_INLINE int
-__gthread_cond_destroy (__gthread_cond_t *__cond ATTRIBUTE_UNUSED)
+__gthread_cond_destroy (__gthread_cond_t *__cond)
 {
-  return 0;
+  return __gthr_win32_cond_destroy (__cond);
 }
 
 __GTHREAD_INLINE int

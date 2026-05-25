@@ -116,7 +116,7 @@ __gthr_win32_join (__gthread_t thr, void **value_ptr)
 {
   int status = 0;
 
-  if (GetThreadId ((HANDLE) thr) == GetCurrentThreadId ())
+  if (__gthr_win32_get_thread_id (thr) == GetCurrentThreadId ())
     return 1;
 
   if (WaitForSingleObject ((HANDLE) thr, INFINITE) == WAIT_OBJECT_0)
