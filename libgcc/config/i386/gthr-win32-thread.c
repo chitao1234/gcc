@@ -93,9 +93,10 @@ __gthr_win32_create (__gthread_t *thr, void *(*func) (void*), void *args)
   td = malloc (sizeof (struct __gthr_win32_thr_desc));
   td->func = func;
   td->args = args;
+  DWORD thread_id = 0;
   td->h = CreateThread (NULL, 0,
 			(LPTHREAD_START_ROUTINE) __gthr_win32_thread_wrapper,
-			(LPVOID) td, CREATE_SUSPENDED, NULL);
+			(LPVOID) td, CREATE_SUSPENDED, &thread_id);
   if (td->h)
     {
       ResumeThread (td->h);

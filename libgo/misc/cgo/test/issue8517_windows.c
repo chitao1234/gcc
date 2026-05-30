@@ -17,8 +17,9 @@ DWORD WINAPI testHandleLeaksFunc(LPVOID lpThreadParameter)
 
 void testHandleLeaks()
 {
+	DWORD thread_id;
 	HANDLE h;
-	h = CreateThread(NULL, 0, &testHandleLeaksFunc, 0, 0, NULL);
+	h = CreateThread(NULL, 0, &testHandleLeaksFunc, 0, 0, &thread_id);
 	WaitForSingleObject(h, INFINITE);
 	CloseHandle(h);
 }

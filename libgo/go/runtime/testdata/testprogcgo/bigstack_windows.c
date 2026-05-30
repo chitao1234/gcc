@@ -36,8 +36,11 @@ static DWORD WINAPI threadEntry(LPVOID lpParam) {
 }
 
 void bigStack(callback *cb) {
+	DWORD threadID;
+	HANDLE hThread;
+
 	bigStackCallback = cb;
-	HANDLE hThread = CreateThread(NULL, STACK_SIZE, threadEntry, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+	hThread = CreateThread(NULL, STACK_SIZE, threadEntry, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, &threadID);
 	if (hThread == NULL) {
 		fprintf(stderr, "CreateThread failed\n");
 		exit(1);

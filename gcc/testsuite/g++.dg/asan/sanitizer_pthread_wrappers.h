@@ -45,7 +45,8 @@ inline void PTHREAD_CREATE(pthread_t *thread, void *attr,
   PthreadHelperCreateThreadInfo *data = new PthreadHelperCreateThreadInfo;
   data->start_routine = start_routine;
   data->arg = arg;
-  *thread = CreateThread(0, 0, PthreadHelperThreadProc, data, 0, 0);
+  DWORD thread_id;
+  *thread = CreateThread(0, 0, PthreadHelperThreadProc, data, 0, &thread_id);
   ASSERT_NE(nullptr, *thread) << "Failed to create a thread.";
 }
 
