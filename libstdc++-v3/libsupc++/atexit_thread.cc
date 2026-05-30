@@ -46,6 +46,48 @@ __cxa_thread_atexit (void (_GLIBCXX_CDTOR_CALLABI *dtor)(void *),
 #ifdef _GLIBCXX_THREAD_ATEXIT_WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+
+typedef BOOL (WINAPI * get_module_handle_ex_w_fn)
+  (DWORD, LPCWSTR, HMODULE*);
+
+static get_module_handle_ex_w_fn
+get_module_handle_ex_w() noexcept
+{
+  static const get_module_handle_ex_w_fn f = []() noexcept
+    -> get_module_handle_ex_w_fn
+    {
+      if (HMODULE k32 = ::GetModuleHandleA("kernel32.dll"))
+	return (get_module_handle_ex_w_fn)
+	  ::GetProcAddress(k32, "GetModuleHandleExW");
+      return nullptr;
+    }();
+  return f;
+}
+
+static HMODULE
+pin_dll_for_address(const void* addr) noexcept
+{
+  if (auto f = get_module_handle_ex_w())
+    {
+      HMODULE dll = NULL;
+      if (f(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+	    (LPCWSTR) addr, &dll))
+	return dll;
+      return NULL;
+    }
+
+  MEMORY_BASIC_INFORMATION mbi;
+  if (!::VirtualQuery(addr, &mbi, sizeof(mbi)))
+    return NULL;
+
+  wchar_t path[MAX_PATH];
+  DWORD len = ::GetModuleFileNameW((HMODULE) mbi.AllocationBase, path,
+				   sizeof(path) / sizeof(path[0]));
+  if (len == 0 || len >= sizeof(path) / sizeof(path[0]))
+    return NULL;
+
+  return ::LoadLibraryW(path);
+}
 #endif
 
 // Simplify it a little for this file.
@@ -199,8 +241,7 @@ __cxxabiv1::__cxa_thread_atexit (void (_GLIBCXX_CDTOR_CALLABI *dtor)(void *),
      increment DLL load count.  This blocks the unloading of the DLL
      before the thread-local dtors have been called.  This does NOT help
      if FreeLibrary/dlclose is called in excess. */
-  GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-		      (LPCWSTR) dtor, &new_elt->dll);
+  new_elt->dll = pin_dll_for_address((const void*) dtor);
 #endif
 
   if (__gthread_active_p ())

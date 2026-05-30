@@ -612,8 +612,12 @@ fs::create_hard_link(const path& to, const path& new_hard_link,
   else
     ec.clear();
 #elif defined _GLIBCXX_FILESYSTEM_IS_WINDOWS
-  if (CreateHardLinkW(new_hard_link.c_str(), to.c_str(), NULL))
+  if (auto __create_hard_link = posix::__create_hard_link_w();
+      __create_hard_link
+      && __create_hard_link(new_hard_link.c_str(), to.c_str(), NULL))
     ec.clear();
+  else if (!posix::__create_hard_link_w())
+    ec = std::make_error_code(std::errc::function_not_supported);
   else
     ec = __last_system_error();
 #else

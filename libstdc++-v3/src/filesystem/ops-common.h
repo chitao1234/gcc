@@ -108,6 +108,118 @@ namespace filesystem
 namespace __gnu_posix
 {
 #ifdef _GLIBCXX_FILESYSTEM_IS_WINDOWS
+  typedef BOOL (WINAPI * __create_hard_link_w_fn)
+    (LPCWSTR, LPCWSTR, LPSECURITY_ATTRIBUTES);
+  typedef BOOL (WINAPI * __get_disk_free_space_ex_w_fn)
+    (LPCWSTR, PULARGE_INTEGER, PULARGE_INTEGER, PULARGE_INTEGER);
+  typedef BOOL (WINAPI * __get_disk_free_space_w_fn)
+    (LPCWSTR, LPDWORD, LPDWORD, LPDWORD, LPDWORD);
+
+  inline __create_hard_link_w_fn
+  __create_hard_link_w() noexcept
+  {
+    static const __create_hard_link_w_fn __f = []() noexcept
+      -> __create_hard_link_w_fn
+      {
+	if (HMODULE __k32 = ::GetModuleHandleA("kernel32.dll"))
+	  return (__create_hard_link_w_fn)
+	    ::GetProcAddress(__k32, "CreateHardLinkW");
+	return nullptr;
+      }();
+    return __f;
+  }
+
+  inline __get_disk_free_space_ex_w_fn
+  __get_disk_free_space_ex_w() noexcept
+  {
+    static const __get_disk_free_space_ex_w_fn __f = []() noexcept
+      -> __get_disk_free_space_ex_w_fn
+      {
+	if (HMODULE __k32 = ::GetModuleHandleA("kernel32.dll"))
+	  return (__get_disk_free_space_ex_w_fn)
+	    ::GetProcAddress(__k32, "GetDiskFreeSpaceExW");
+	return nullptr;
+      }();
+    return __f;
+  }
+
+  inline __get_disk_free_space_w_fn
+  __get_disk_free_space_w() noexcept
+  { return ::GetDiskFreeSpaceW; }
+
+  inline const wchar_t*
+  __disk_root_path(const wchar_t* __pathname,
+		   wchar_t (&__root)[MAX_PATH + 2]) noexcept
+  {
+    if (!__pathname || !*__pathname)
+      return __pathname;
+
+    auto __is_slash = [](wchar_t __c) { return __c == L'\\' || __c == L'/'; };
+
+    if (__pathname[0] && __pathname[1] == L':')
+      {
+	__root[0] = __pathname[0];
+	__root[1] = L':';
+	__root[2] = L'\\';
+	__root[3] = L'\0';
+	return __root;
+      }
+
+    if (__is_slash(__pathname[0]) && __is_slash(__pathname[1]))
+      {
+	const wchar_t* __p = __pathname + 2;
+	while (*__p && !__is_slash(*__p))
+	  ++__p;
+	if (!*__p)
+	  return nullptr;
+	++__p;
+	while (*__p && !__is_slash(*__p))
+	  ++__p;
+
+	size_t __len = __p - __pathname;
+	if (__len + 2 > sizeof(__root) / sizeof(__root[0]))
+	  return nullptr;
+
+	for (size_t __i = 0; __i < __len; ++__i)
+	  __root[__i] = __is_slash(__pathname[__i]) ? L'\\' : __pathname[__i];
+	__root[__len++] = L'\\';
+	__root[__len] = L'\0';
+	return __root;
+      }
+
+    return nullptr;
+  }
+
+  inline bool
+  __get_disk_free_space_old(const wchar_t* __pathname,
+			    PULARGE_INTEGER __bytes_avail,
+			    PULARGE_INTEGER __bytes_total,
+			    PULARGE_INTEGER __bytes_free) noexcept
+  {
+    DWORD __sectors_per_cluster = 0, __bytes_per_sector = 0;
+    DWORD __free_clusters = 0, __total_clusters = 0;
+    wchar_t __root[MAX_PATH + 2];
+    const wchar_t* __query = __disk_root_path(__pathname, __root);
+
+    if (!__query)
+      __query = __pathname;
+
+    if (!__get_disk_free_space_w()(__query, &__sectors_per_cluster,
+				   &__bytes_per_sector, &__free_clusters,
+				   &__total_clusters))
+      return false;
+
+    const unsigned long long __cluster_size
+      = (unsigned long long)__sectors_per_cluster * __bytes_per_sector;
+
+    /* GetDiskFreeSpaceW only reports free space available to the caller, not
+       a distinct total-free figure, so use the same value for both.  */
+    __bytes_avail->QuadPart = __free_clusters * __cluster_size;
+    __bytes_total->QuadPart = __total_clusters * __cluster_size;
+    __bytes_free->QuadPart = __bytes_avail->QuadPart;
+    return true;
+  }
+
 // Adapt the Windows _wxxx functions to look like POSIX xxx, but for wchar_t*.
   inline int open(const wchar_t* path, int flags)
   { return ::_wopen(path, flags); }
@@ -689,7 +801,21 @@ _GLIBCXX_BEGIN_NAMESPACE_FILESYSTEM
       }
 #elif _GLIBCXX_FILESYSTEM_IS_WINDOWS
     ULARGE_INTEGER bytes_avail = {}, bytes_total = {}, bytes_free = {};
-    if (GetDiskFreeSpaceExW(pathname, &bytes_avail, &bytes_total, &bytes_free))
+    if (auto __get_space = std::filesystem::__gnu_posix::__get_disk_free_space_ex_w();
+	__get_space && __get_space(pathname, &bytes_avail, &bytes_total,
+				   &bytes_free))
+      {
+	if (bytes_total.QuadPart != 0)
+	  capacity = bytes_total.QuadPart;
+	if (bytes_free.QuadPart != 0)
+	  free = bytes_free.QuadPart;
+	if (bytes_avail.QuadPart != 0)
+	  available = bytes_avail.QuadPart;
+	ec.clear();
+      }
+    else if (!std::filesystem::__gnu_posix::__get_disk_free_space_ex_w()
+	     && std::filesystem::__gnu_posix::__get_disk_free_space_old
+		  (pathname, &bytes_avail, &bytes_total, &bytes_free))
       {
 	if (bytes_total.QuadPart != 0)
 	  capacity = bytes_total.QuadPart;

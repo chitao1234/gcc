@@ -626,6 +626,18 @@ __gthread_cond_timedwait (__gthread_cond_t *__cond, __gthread_mutex_t *__mutex,
 #include <windows.h>
 #undef CC_NONE
 
+typedef BOOL (WINAPI * __gthr_win32_try_enter_critical_section_fn)
+  (LPCRITICAL_SECTION);
+typedef BOOLEAN (WINAPI * __gthr_win32_rtl_try_enter_critical_section_fn)
+  (LPCRITICAL_SECTION);
+
+static __gthread_once_t __gthr_win32_try_enter_critical_section_once
+  = __GTHREAD_ONCE_INIT;
+static __gthr_win32_try_enter_critical_section_fn
+  __gthr_win32_try_enter_critical_section_f;
+static __gthr_win32_rtl_try_enter_critical_section_fn
+  __gthr_win32_rtl_try_enter_critical_section_f;
+
 __GTHREAD_WIN32_INLINE int
 __gthread_detach (__gthread_t __thr)
 {
@@ -728,6 +740,58 @@ __gthread_setspecific (__gthread_key_t __key, const void *__ptr)
 }
 
 __GTHREAD_WIN32_INLINE void
+__gthr_win32_try_enter_critical_section_init (void)
+{
+  HMODULE __kernel32 = GetModuleHandleA ("kernel32.dll");
+  HMODULE __ntdll = GetModuleHandleA ("ntdll.dll");
+
+  if (__kernel32)
+    __gthr_win32_try_enter_critical_section_f
+      = (__gthr_win32_try_enter_critical_section_fn)
+	GetProcAddress (__kernel32, "TryEnterCriticalSection");
+  if (__ntdll)
+    __gthr_win32_rtl_try_enter_critical_section_f
+      = (__gthr_win32_rtl_try_enter_critical_section_fn)
+	GetProcAddress (__ntdll, "RtlTryEnterCriticalSection");
+}
+
+/* NT 3.51 lacks kernel32!TryEnterCriticalSection.  Fall back to the ntdll
+   entry point when present and otherwise emulate the fast-path using the
+   CRITICAL_SECTION fields that are already inspected below.  */
+__GTHREAD_WIN32_INLINE BOOL
+__gthr_win32_try_enter_critical_section (LPCRITICAL_SECTION __mutex)
+{
+  if (__builtin_expect (!__gthr_win32_try_enter_critical_section_once.done, 0))
+    __gthread_once (&__gthr_win32_try_enter_critical_section_once,
+		    __gthr_win32_try_enter_critical_section_init);
+
+  if (__gthr_win32_try_enter_critical_section_f)
+    return __gthr_win32_try_enter_critical_section_f (__mutex);
+  if (__gthr_win32_rtl_try_enter_critical_section_f)
+    return __gthr_win32_rtl_try_enter_critical_section_f (__mutex) != 0;
+
+  {
+    HANDLE __me = (HANDLE) (ULONG_PTR) GetCurrentThreadId ();
+
+    if (InterlockedCompareExchange (&__mutex->LockCount, 0, -1) == -1)
+      {
+	__mutex->OwningThread = __me;
+	__mutex->RecursionCount = 1;
+	return TRUE;
+      }
+
+    if (__mutex->OwningThread == __me)
+      {
+	InterlockedIncrement (&__mutex->LockCount);
+	++__mutex->RecursionCount;
+	return TRUE;
+      }
+  }
+
+  return FALSE;
+}
+
+__GTHREAD_WIN32_INLINE void
 __gthread_mutex_init_function (__gthread_mutex_t *__mutex)
 {
   InitializeCriticalSection ((LPCRITICAL_SECTION) __mutex);
@@ -752,7 +816,8 @@ __gthread_mutex_trylock (__gthread_mutex_t *__mutex)
 {
   if (__GTHREAD_WIN32_ACTIVE_P ())
     {
-      BOOL __ret = TryEnterCriticalSection ((LPCRITICAL_SECTION) __mutex);
+      BOOL __ret
+	= __gthr_win32_try_enter_critical_section ((LPCRITICAL_SECTION) __mutex);
       if (__ret)
 	{
 	  if (__mutex->RecursionCount > 1)
@@ -782,7 +847,8 @@ __GTHREAD_WIN32_INLINE int
 __gthread_recursive_mutex_trylock (__gthread_recursive_mutex_t *__mutex)
 {
   if (__GTHREAD_WIN32_ACTIVE_P ())
-    return TryEnterCriticalSection ((LPCRITICAL_SECTION) __mutex) ? 0 : 1;
+    return __gthr_win32_try_enter_critical_section
+	     ((LPCRITICAL_SECTION) __mutex) ? 0 : 1;
   else
     return 0;
 }
