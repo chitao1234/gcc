@@ -58,6 +58,39 @@ struct __gthr_win32_cond_impl
 /* The ceiling division of X by Y.  */
 #define CEIL_DIV(X, Y) (((X) + (Y) - 1) / (Y))
 
+typedef void (WINAPI * __gthr_win32_get_system_time_as_file_time_fn)
+  (LPFILETIME);
+
+static void WINAPI
+__gthr_win32_fallback_get_system_time_as_file_time (LPFILETIME lpSystemTimeAsFileTime)
+{
+  SYSTEMTIME st;
+
+  GetSystemTime (&st);
+  SystemTimeToFileTime (&st, lpSystemTimeAsFileTime);
+}
+
+static __gthr_win32_get_system_time_as_file_time_fn
+__gthr_win32_get_system_time_as_file_time (void)
+{
+  static __gthr_win32_get_system_time_as_file_time_fn f;
+  __gthr_win32_get_system_time_as_file_time_fn r
+    = __atomic_load_n (&f, __ATOMIC_ACQUIRE);
+
+  if (r)
+    return r;
+
+  HMODULE kernel32 = GetModuleHandleA ("kernel32.dll");
+  if (kernel32)
+    r = (__gthr_win32_get_system_time_as_file_time_fn)
+      GetProcAddress (kernel32, "GetSystemTimeAsFileTime");
+  if (!r)
+    r = __gthr_win32_fallback_get_system_time_as_file_time;
+
+  __atomic_store_n (&f, r, __ATOMIC_RELEASE);
+  return r;
+}
+
 static DWORD
 __gthr_win32_abs_to_rel_time (const __gthread_time_t *abs_time)
 {
@@ -68,7 +101,7 @@ __gthr_win32_abs_to_rel_time (const __gthread_time_t *abs_time)
   ULONGLONG abs_time_nsec100;
 
   /* The Windows epoch is 1/1/1601 while the Unix epoch is 1/1/1970.  */
-  GetSystemTimeAsFileTime (&now.ft);
+  __gthr_win32_get_system_time_as_file_time () (&now.ft);
   now.nsec100 -= FILETIME_1970;
 
   abs_time_nsec100

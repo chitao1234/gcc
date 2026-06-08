@@ -30,8 +30,8 @@
 
 #ifdef _GLIBCXX_USE_C99_STDINT_TR1
 
-#ifdef _GLIBCXX_USE_GETTIMEOFDAY
-#include <sys/time.h>
+#if defined(_GLIBCXX_USE_GETTIMEOFDAY) && !defined(_WIN32)
+# include <sys/time.h>
 #endif
 
 #define system_clock system_clockXX
@@ -39,6 +39,32 @@
 #include <chrono>
 #undef system_clock
 #undef steady_clock
+
+#if defined(_GLIBCXX_USE_GETTIMEOFDAY) && defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+namespace
+{
+  constexpr unsigned long long __win32_filetime_unix_epoch
+    = 116444736000000000ULL;
+
+  long long
+  __win32_filetime_since_unix_epoch () noexcept
+  {
+    SYSTEMTIME st;
+    FILETIME ft;
+    ULARGE_INTEGER now;
+
+    GetSystemTime (&st);
+    SystemTimeToFileTime (&st, &ft);
+    now.LowPart = ft.dwLowDateTime;
+    now.HighPart = ft.dwHighDateTime;
+    return (static_cast<long long> (now.QuadPart)
+	    - static_cast<long long> (__win32_filetime_unix_epoch));
+  }
+}
+#endif
 
 namespace std _GLIBCXX_VISIBILITY(default)
 {
@@ -74,7 +100,11 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     system_clock::time_point
     system_clock::now() noexcept
     {
-#ifdef _GLIBCXX_USE_GETTIMEOFDAY
+#if defined(_GLIBCXX_USE_GETTIMEOFDAY) && defined(_WIN32)
+      const auto ticks = __win32_filetime_since_unix_epoch ();
+      return time_point(chrono::duration_cast<duration>
+	(chrono::duration<long long, ratio<1, 10000000>>(ticks)));
+#elif defined(_GLIBCXX_USE_GETTIMEOFDAY)
       timeval tv;
       // EINVAL, EFAULT
       gettimeofday(&tv, 0);
