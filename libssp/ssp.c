@@ -67,7 +67,57 @@ see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
 # include <syslog.h>
 #endif
 
+#if defined (_WIN32) && !defined (__CYGWIN__)
+typedef BOOL (WINAPI *__ssp_crypt_acquire_context_a_fn)
+  (HCRYPTPROV *, LPCSTR, LPCSTR, DWORD, DWORD);
+typedef BOOL (WINAPI *__ssp_crypt_gen_random_fn)
+  (HCRYPTPROV, DWORD, BYTE *);
+typedef BOOL (WINAPI *__ssp_crypt_release_context_fn)
+  (HCRYPTPROV, DWORD);
+#endif
+
 void *__stack_chk_guard = 0;
+
+#if defined (_WIN32) && !defined (__CYGWIN__)
+static int
+__guard_setup_crypt (void)
+{
+  HMODULE advapi32;
+  __ssp_crypt_acquire_context_a_fn crypt_acquire_context;
+  __ssp_crypt_gen_random_fn crypt_gen_random;
+  __ssp_crypt_release_context_fn crypt_release_context;
+  HCRYPTPROV hprovider = 0;
+  int ret = 0;
+
+  advapi32 = LoadLibraryA ("advapi32.dll");
+  if (!advapi32)
+    return 0;
+
+  crypt_acquire_context
+    = (__ssp_crypt_acquire_context_a_fn)
+      GetProcAddress (advapi32, "CryptAcquireContextA");
+  crypt_gen_random
+    = (__ssp_crypt_gen_random_fn) GetProcAddress (advapi32, "CryptGenRandom");
+  crypt_release_context
+    = (__ssp_crypt_release_context_fn)
+      GetProcAddress (advapi32, "CryptReleaseContext");
+
+  if (crypt_acquire_context
+      && crypt_gen_random
+      && crypt_release_context
+      && crypt_acquire_context (&hprovider, NULL, NULL, PROV_RSA_FULL,
+				CRYPT_VERIFYCONTEXT | CRYPT_SILENT))
+    {
+      ret = crypt_gen_random (hprovider, (DWORD) sizeof (__stack_chk_guard),
+			      (BYTE *) &__stack_chk_guard)
+	    && __stack_chk_guard != 0;
+      crypt_release_context (hprovider, 0);
+    }
+
+  FreeLibrary (advapi32);
+  return ret;
+}
+#endif
 
 static void __attribute__ ((constructor))
 __guard_setup (void)
@@ -78,18 +128,8 @@ __guard_setup (void)
     return;
 
 #if defined (_WIN32) && !defined (__CYGWIN__)
-  HCRYPTPROV hprovider = 0;
-  if (CryptAcquireContext(&hprovider, NULL, NULL, PROV_RSA_FULL,
-                          CRYPT_VERIFYCONTEXT | CRYPT_SILENT))
-    {
-      if (CryptGenRandom(hprovider, sizeof (__stack_chk_guard),
-          (BYTE *)&__stack_chk_guard) &&  __stack_chk_guard != 0)
-        {
-           CryptReleaseContext(hprovider, 0);
-           return;
-        }
-      CryptReleaseContext(hprovider, 0);
-    }
+  if (__guard_setup_crypt ())
+    return;
 #else
   int fd = open ("/dev/urandom", O_RDONLY);
   if (fd != -1)
