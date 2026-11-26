@@ -33,15 +33,28 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+typedef BOOL (WINAPI *get_process_affinity_mask_fn)
+  (HANDLE, PDWORD_PTR, PDWORD_PTR);
+
+static get_process_affinity_mask_fn get_process_affinity_mask;
+
 /* Count the CPU's currently available to this process.  */
 static unsigned int
-count_avail_process_cpus ()
+count_avail_process_cpus (void)
 {
   DWORD_PTR process_cpus;
   DWORD_PTR system_cpus;
 
-  if (GetProcessAffinityMask (GetCurrentProcess (),
-			      &process_cpus, &system_cpus))
+  if (!get_process_affinity_mask)
+    {
+      SYSTEM_INFO system_info = { 0 };
+      GetSystemInfo (&system_info);
+      return system_info.dwNumberOfProcessors
+	     ? system_info.dwNumberOfProcessors : 1;
+    }
+
+  if (get_process_affinity_mask (GetCurrentProcess (),
+				 &process_cpus, &system_cpus))
     {
       unsigned int count;
       for (count = 0; process_cpus != 0; process_cpus >>= 1)  
@@ -58,6 +71,13 @@ count_avail_process_cpus ()
 void
 gomp_init_num_threads (void)
 {
+  /* Resolve this optional API before any worker threads are created.
+     Windows NT 3.1 does not provide GetProcessAffinityMask.  */
+  HMODULE kernel32 = GetModuleHandleA ("kernel32.dll");
+  if (kernel32)
+    get_process_affinity_mask = (get_process_affinity_mask_fn)
+      GetProcAddress (kernel32, "GetProcessAffinityMask");
+
   gomp_global_icv.nthreads_var = count_avail_process_cpus ();
 }
 
